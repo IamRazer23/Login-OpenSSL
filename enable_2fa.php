@@ -1,8 +1,11 @@
 <?php
-// enable_2fa.php - Versión final (QR en PNG + sin desbordes)
+// enable_2fa.php - Versión con diagnóstico completo
 declare(strict_types=1);
 
-ob_start(); // captura por si algún include imprime
+// IMPORTANTE: No debe haber NINGÚN espacio o salto antes de este <?php
+error_reporting(E_ALL);
+ini_set('display_errors', 1);
+
 session_start();
 
 require __DIR__ . '/vendor/autoload.php';
@@ -11,6 +14,11 @@ require __DIR__ . '/db.php';
 use OTPHP\TOTP;
 use chillerlan\QRCode\QRCode;
 use chillerlan\QRCode\QROptions;
+
+// Verificar GD
+if (!extension_loaded('gd')) {
+    die('ERROR: La extensión GD no está habilitada en PHP. Edita php.ini y descomenta: extension=gd');
+}
 
 // 1) Garantizar identidad del usuario
 if (!isset($_SESSION['user_id'])) {
@@ -21,12 +29,12 @@ if (!isset($_SESSION['user_id'])) {
     if ($id) {
       $_SESSION['user_id'] = (int)$id;
     } else {
-      ob_end_clean();
-      header('Location: login.php'); exit;
+      header('Location: login.php'); 
+      exit;
     }
   } else {
-    ob_end_clean();
-    header('Location: login.php'); exit;
+    header('Location: login.php'); 
+    exit;
   }
 }
 
@@ -37,13 +45,12 @@ $stmt = $pdo->prepare("SELECT username, secret_2fa FROM users WHERE id = ?");
 $stmt->execute([$userId]);
 $user = $stmt->fetch();
 if (!$user) {
-  ob_end_clean();
   die('Usuario no encontrado.');
 }
 
 $secret = $user['secret_2fa'];
 if (empty($secret)) {
-  $totpNew = TOTP::create(); // 30s, 6 dígitos (SHA1 por defecto)
+  $totpNew = TOTP::create();
   $secret  = $totpNew->getSecret();
   $up = $pdo->prepare("UPDATE users SET secret_2fa = ? WHERE id = ?");
   $up->execute([$secret, $userId]);
@@ -55,17 +62,42 @@ $totp->setIssuer('Login-OpenSSL');
 $totp->setLabel($user['username']);
 $uri = $totp->getProvisioningUri();
 
-// 4) Generar QR como PNG (usa gd)
-$options = new QROptions([
-  'outputType'   => QRCode::OUTPUT_IMAGE_PNG,
-  'eccLevel'     => QRCode::ECC_L,
-  'scale'        => 5,
-  'addQuietzone' => true,
-]);
-$pngBinary = (new QRCode($options))->render($uri);
-$pngBase64 = base64_encode($pngBinary);
+// 4) Generar QR como PNG con manejo robusto de errores
+$pngBase64 = '';
+$errorMsg = '';
 
-ob_clean();
+try {
+  $options = new QROptions([
+    'outputType'   => QRCode::OUTPUT_IMAGE_PNG,
+    'eccLevel'     => QRCode::ECC_L,
+    'scale'        => 5,
+    'imageBase64'  => false,
+  ]);
+  
+  $qrcode = new QRCode($options);
+  $pngBinary = $qrcode->render($uri);
+  
+  if (empty($pngBinary)) {
+    throw new Exception('El render devolvió vacío');
+  }
+  
+  // Verificar que sea PNG válido
+  $finfo = new finfo(FILEINFO_MIME_TYPE);
+  $mimeType = $finfo->buffer($pngBinary);
+  
+  if ($mimeType !== 'image/png') {
+    throw new Exception("El resultado no es PNG válido, es: $mimeType");
+  }
+  
+  $pngBase64 = base64_encode($pngBinary);
+  
+  if (empty($pngBase64)) {
+    throw new Exception('base64_encode devolvió vacío');
+  }
+  
+} catch (Exception $e) {
+  $errorMsg = 'Error al generar QR: ' . $e->getMessage();
+}
 ?>
 <!doctype html>
 <html lang="es">
@@ -80,13 +112,18 @@ ob_clean();
     .card{max-width:var(--card-w);margin:20px auto;padding:24px;background:#fff;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.08)}
     h1{margin:0 0 12px;font-size:24px}
     p{margin:8px 0 12px;color:#333}
-    .qr{display:flex;justify-content:center;align-items:center;margin:12px 0 16px}
-    .qr img{width:220px;height:220px;display:block}
+    .qr{display:flex;justify-content:center;align-items:center;margin:12px 0 16px;min-height:240px;background:#fafbfc;border-radius:8px;padding:10px}
+    .qr img{width:220px;height:220px;display:block;image-rendering:crisp-edges}
     .label{font-weight:600;margin-top:6px}
     .secret{
       display:block;margin:6px 0 12px;padding:10px;border:1px solid #e3e6ea;border-radius:8px;background:#fafbfc;
       font:14px/1.35 ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",Menlo,monospace;
       overflow-wrap:anywhere;word-break:break-word;white-space:normal;
+    }
+    .uri{
+      display:block;margin:6px 0 12px;padding:10px;border:1px solid #e3e6ea;border-radius:8px;background:#fff8dc;
+      font:12px/1.35 ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",Menlo,monospace;
+      overflow-wrap:anywhere;word-break:break-all;
     }
     label{display:block;margin-top:10px;margin-bottom:6px;font-weight:500}
     input,button{
@@ -98,19 +135,43 @@ ob_clean();
     .note{font-size:13px;color:#666;margin-top:10px}
     a{color:#0d6efd;text-decoration:none}
     a:hover{text-decoration:underline}
+    .error{background:#fff3cd;border:1px solid #ffc107;padding:12px;border-radius:8px;margin-bottom:15px;color:#856404;font-size:14px}
+    .debug{background:#f0f0f0;border:1px solid #ccc;padding:10px;border-radius:8px;margin:10px 0;font-size:12px;font-family:monospace}
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Habilitar Autenticación de Dos Factores (2FA)</h1>
+    
+    <?php if (!empty($errorMsg)): ?>
+      <div class="error">
+        <strong>⚠️ Error:</strong> <?= htmlspecialchars($errorMsg) ?>
+        <div class="debug">
+          <strong>Debug info:</strong><br>
+          GD habilitado: <?= extension_loaded('gd') ? 'SÍ' : 'NO' ?><br>
+          Versión PHP: <?= PHP_VERSION ?><br>
+          URI length: <?= strlen($uri) ?> chars
+        </div>
+      </div>
+    <?php endif; ?>
+
     <p>Escanea este código QR en Google Authenticator (o similar) y luego ingresa el código de 6 dígitos.</p>
 
     <div class="qr">
-      <img src="data:image/png;base64,<?= htmlspecialchars($pngBase64, ENT_QUOTES, 'UTF-8') ?>" alt="QR 2FA">
+      <?php if (!empty($pngBase64)): ?>
+        <img src="data:image/png;base64,<?= $pngBase64 ?>" alt="QR 2FA" onerror="this.parentElement.innerHTML='<div class=error>Error al cargar imagen QR. Base64 length: <?= strlen($pngBase64) ?></div>'">
+      <?php else: ?>
+        <div class="error">No se pudo generar el código QR. Usa el secreto manual abajo.</div>
+      <?php endif; ?>
     </div>
 
-    <div class="label">Secreto (respaldo):</div>
+    <div class="label">Secreto (respaldo manual):</div>
     <div class="secret"><?= htmlspecialchars($secret, ENT_QUOTES, 'UTF-8') ?></div>
+
+    <details style="margin-top:10px">
+      <summary style="cursor:pointer;color:#0d6efd">🔍 Ver URI completa (debug)</summary>
+      <div class="uri"><?= htmlspecialchars($uri, ENT_QUOTES, 'UTF-8') ?></div>
+    </details>
 
     <form method="post" action="verify_2fa.php">
       <label for="code">Código 2FA:</label>
