@@ -1,0 +1,6 @@
+{
+    "require": {
+        "spomky-labs/otphp": "11",
+        "chillerlan/php-qrcode": "5"
+    }
+}

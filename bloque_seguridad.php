@@ -1,8 +1,12 @@
-session_start();
-if (!isset($_SESSION['user'])) {
-    header("Location: login.html");
-    exit;
+<?php
+// NO pongas nada antes de este <?php (ni espacios).
+if (session_status() !== PHP_SESSION_ACTIVE) {
+  session_start();
 }
-?>
-<h2>Hola, <?php echo $_SESSION['user']; ?>. Has iniciado sesión correctamente.</h2>
-<a href="logout.php">Cerrar sesión</a>
+
+if (empty($_SESSION['user_id']) || empty($_SESSION['2fa_ok'])) {
+  header('Location: login.php');
+  exit;
+}
+
+// No cierres el tag PHP para evitar espacios/headers enviados.
